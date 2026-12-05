@@ -10,6 +10,15 @@ use crate::{Currency, Money, MoneyError, PaystackConfig, Secret};
 /// Paystack's API host. It isn't configurable, so the secret key can only ever be sent here.
 pub const API_BASE_URL: &str = "https://api.paystack.co";
 
+/// Currencies Paystack accepts for plans and subscriptions.
+pub(crate) const PLAN_CURRENCIES: &[Currency] = &[Currency::Ngn, Currency::Ghs, Currency::Zar, Currency::Usd];
+
+/// Currencies Paystack accepts for split payments.
+pub(crate) const SPLIT_CURRENCIES: &[Currency] = &[Currency::Ngn, Currency::Ghs, Currency::Zar, Currency::Usd];
+
+/// Currencies Paystack can send transfers in.
+pub(crate) const TRANSFER_CURRENCIES: &[Currency] = &[Currency::Ngn, Currency::Ghs, Currency::Kes, Currency::Zar];
+
 /// The longest transaction reference accepted.
 const MAX_REFERENCE_LEN: usize = 100;
 
@@ -46,6 +55,49 @@ pub enum PaystackError {
     #[error("the customer's email address is invalid")]
     #[status(422)]
     InvalidEmail,
+
+    /// A Paystack code didn't have the expected shape, such as `PLN_` followed by letters and digits.
+    #[error("the code must start with {expected} followed by letters and digits")]
+    #[status(422)]
+    InvalidCode {
+        /// The prefix that was expected.
+        expected: &'static str,
+    },
+
+    /// Paystack doesn't accept this currency for this operation.
+    #[error("{operation} isn't available in {currency}")]
+    #[status(422)]
+    UnsupportedCurrency {
+        /// The currency given.
+        currency: Currency,
+        /// What was attempted.
+        operation: &'static str,
+    },
+
+    /// A refund asked for more than the customer paid.
+    #[error("the refund of {requested} is more than the {paid} paid")]
+    #[status(422)]
+    RefundExceedsPayment {
+        /// The refund asked for.
+        requested: Money,
+        /// What the customer paid.
+        paid: Money,
+    },
+
+    /// Transfers are switched off. Set `PAYSTACK_TRANSFERS_ENABLED=true` to send money out.
+    #[error("transfers are disabled")]
+    #[status(403)]
+    TransfersDisabled,
+
+    /// A transfer is above the limit set in `PAYSTACK_TRANSFER_LIMITS`.
+    #[error("the transfer of {amount} is above the {limit} limit")]
+    #[status(422)]
+    TransferLimitExceeded {
+        /// The transfer's amount.
+        amount: Money,
+        /// The configured limit, or zero when the currency has no limit and limits are set.
+        limit: Money,
+    },
 
     /// The amount is zero, or uses a currency this crate doesn't support.
     #[error("the amount is invalid: {0}")]
@@ -92,6 +144,36 @@ pub struct InitializeTransaction {
     callback_url: Option<String>,
     channels: Vec<String>,
     metadata: Option<Value>,
+    plan: Option<String>,
+    split: Option<Split>,
+}
+
+/// How a payment is shared with subaccounts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Split {
+    /// A saved split, by its `SPL_…` code.
+    Code(String),
+    /// Send the payment to one subaccount (`ACCT_…`).
+    Subaccount {
+        /// The subaccount's code.
+        code: String,
+        /// A flat fee you keep, overriding the subaccount's percentage.
+        transaction_charge: Option<Money>,
+        /// Who pays Paystack's fee.
+        bearer: Bearer,
+    },
+}
+
+/// Who pays Paystack's fee on a payment sent to a subaccount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bearer {
+    /// Your main account pays the fee.
+    #[default]
+    Account,
+    /// The subaccount pays the fee.
+    Subaccount,
 }
 
 impl InitializeTransaction {
@@ -105,7 +187,35 @@ impl InitializeTransaction {
             callback_url: None,
             channels: Vec::new(),
             metadata: None,
+            plan: None,
+            split: None,
         }
+    }
+
+    /// Subscribe the customer to a plan (`PLN_…`) when they pay. Paystack charges the plan's
+    /// amount, so give the plan's price as the amount.
+    #[must_use]
+    pub fn plan(mut self, plan_code: impl Into<String>) -> Self {
+        self.plan = Some(plan_code.into());
+        self
+    }
+
+    /// Share the payment using a saved split (`SPL_…`).
+    #[must_use]
+    pub fn split_code(mut self, split_code: impl Into<String>) -> Self {
+        self.split = Some(Split::Code(split_code.into()));
+        self
+    }
+
+    /// Send the payment to a subaccount (`ACCT_…`), keeping `transaction_charge` if given.
+    #[must_use]
+    pub fn subaccount(mut self, code: impl Into<String>, transaction_charge: Option<Money>, bearer: Bearer) -> Self {
+        self.split = Some(Split::Subaccount {
+            code: code.into(),
+            transaction_charge,
+            bearer,
+        });
+        self
     }
 
     /// Your own unique reference. Paystack generates one when it isn't set.
@@ -142,19 +252,38 @@ impl InitializeTransaction {
     }
 
     fn validate(&self) -> Result<(), PaystackError> {
-        let email = self.email.trim();
-        let valid_email = email.len() <= 254
-            && email
-                .split_once('@')
-                .is_some_and(|(user, domain)| !user.is_empty() && domain.contains('.') && !domain.starts_with('.'));
-        if !valid_email || email.chars().any(char::is_whitespace) {
-            return Err(PaystackError::InvalidEmail);
-        }
+        validate_email(&self.email)?;
         if self.amount.is_zero() {
             return Err(PaystackError::InvalidAmount(MoneyError::InvalidAmount));
         }
         if let Some(reference) = &self.reference {
             validate_reference(reference)?;
+        }
+        if let Some(plan) = &self.plan {
+            validate_code(plan, "PLN_")?;
+            ensure_currency(self.amount.currency(), PLAN_CURRENCIES, "a subscription")?;
+        }
+        if self.split.is_some() {
+            ensure_currency(self.amount.currency(), SPLIT_CURRENCIES, "a split payment")?;
+        }
+        match &self.split {
+            Some(Split::Code(code)) => validate_code(code, "SPL_")?,
+            Some(Split::Subaccount {
+                code,
+                transaction_charge,
+                ..
+            }) => {
+                validate_code(code, "ACCT_")?;
+                if let Some(charge) = transaction_charge {
+                    if charge.currency() != self.amount.currency() {
+                        return Err(MoneyError::CurrencyMismatch(charge.currency(), self.amount.currency()).into());
+                    }
+                    if charge.subunits() > self.amount.subunits() {
+                        return Err(PaystackError::InvalidAmount(MoneyError::InvalidAmount));
+                    }
+                }
+            }
+            None => {}
         }
 
         Ok(())
@@ -174,6 +303,16 @@ struct InitializeBody<'a> {
     channels: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     metadata: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split_code: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subaccount: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transaction_charge: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bearer: Option<Bearer>,
 }
 
 /// A started transaction: send the customer to `authorization_url`.
@@ -339,6 +478,8 @@ struct Envelope<T> {
 pub struct Paystack {
     secret_key: Secret,
     timeout: laravel::time::ExactDuration,
+    pub(crate) transfers_enabled: bool,
+    pub(crate) transfer_limits: Vec<String>,
 }
 
 impl std::fmt::Debug for Paystack {
@@ -356,6 +497,8 @@ impl Paystack {
         Self {
             secret_key: config.secret_key.clone(),
             timeout: config.timeout,
+            transfers_enabled: config.transfers_enabled,
+            transfer_limits: config.transfer_limits.clone(),
         }
     }
 
@@ -364,6 +507,43 @@ impl Paystack {
             .token(self.secret_key.expose())
             .accept_json()
             .timeout(self.timeout)
+    }
+
+    /// A `GET` request to a path on Paystack's API.
+    pub(crate) fn get(&self, path: &str) -> PendingRequest {
+        self.request().get(path)
+    }
+
+    /// A `POST` request to a path on Paystack's API.
+    pub(crate) fn post(&self, path: &str) -> PendingRequest {
+        self.request().post(path)
+    }
+
+    /// Send a request and return its `data`.
+    pub(crate) async fn send<T: serde::de::DeserializeOwned>(request: PendingRequest) -> Result<T, PaystackError> {
+        unwrap(request.await)
+    }
+
+    /// Send a request whose response has no `data`, only a status and message.
+    pub(crate) async fn send_ack(request: PendingRequest) -> Result<(), PaystackError> {
+        let response = match request.await {
+            Ok(response) => response,
+            Err(client::Error::Connection(_)) => return Err(PaystackError::Unavailable),
+            Err(_) => return Err(PaystackError::InvalidResponse),
+        };
+        let status = response.status().as_u16();
+
+        match response.json::<Envelope<Value>>() {
+            Ok(Envelope { status: true, .. }) if response.successful() => Ok(()),
+            Ok(Envelope { message, .. }) => Err(PaystackError::Api {
+                status,
+                message: truncate(&message),
+            }),
+            Err(_) => Err(PaystackError::Api {
+                status,
+                message: String::new(),
+            }),
+        }
     }
 
     /// Start a transaction and get the checkout URL for the customer.
@@ -381,14 +561,36 @@ impl Paystack {
             callback_url: transaction.callback_url.as_deref(),
             channels: &transaction.channels,
             metadata: transaction.metadata.as_ref(),
+            plan: transaction.plan.as_deref(),
+            split_code: match &transaction.split {
+                Some(Split::Code(code)) => Some(code),
+                _ => None,
+            },
+            subaccount: match &transaction.split {
+                Some(Split::Subaccount { code, .. }) => Some(code),
+                _ => None,
+            },
+            transaction_charge: match &transaction.split {
+                Some(Split::Subaccount {
+                    transaction_charge: Some(charge),
+                    ..
+                }) => Some(charge.subunits()),
+                _ => None,
+            },
+            bearer: match &transaction.split {
+                Some(Split::Subaccount { bearer, .. }) => Some(*bearer),
+                _ => None,
+            },
         };
 
-        let response = self.request().post("/transaction/initialize").json(&body).await;
-
-        let started: InitializedTransaction = unwrap(response)?;
+        let started: InitializedTransaction = Self::send(self.post("/transaction/initialize").json(&body)).await?;
         if let Some(reference) = &transaction.reference
             && reference != &started.reference
         {
+            return Err(PaystackError::InvalidResponse);
+        }
+        // Customers are redirected here, so it must be Paystack's own checkout.
+        if !crate::subscriptions::is_paystack_url(&started.authorization_url) {
             return Err(PaystackError::InvalidResponse);
         }
 
@@ -402,13 +604,11 @@ impl Paystack {
     pub async fn verify(&self, reference: &str) -> Result<Transaction, PaystackError> {
         validate_reference(reference)?;
 
-        let response = self
-            .request()
-            .get("/transaction/verify/{reference}")
-            .url_parameters([("reference", reference)])
-            .await;
-
-        let raw: RawTransaction = unwrap(response)?;
+        let raw: RawTransaction = Self::send(
+            self.get("/transaction/verify/{reference}")
+                .url_parameters([("reference", reference)]),
+        )
+        .await?;
         if raw.reference != reference {
             return Err(PaystackError::InvalidResponse);
         }
@@ -459,6 +659,52 @@ fn unwrap<T: serde::de::DeserializeOwned>(
 
 fn truncate(message: &str) -> String {
     message.chars().take(200).collect()
+}
+
+/// Reject empty or obviously invalid email addresses before they reach Paystack.
+pub(crate) fn validate_email(email: &str) -> Result<(), PaystackError> {
+    let email = email.trim();
+    let valid = email.len() <= 254
+        && !email.chars().any(char::is_whitespace)
+        && email
+            .split_once('@')
+            .is_some_and(|(user, domain)| !user.is_empty() && domain.contains('.') && !domain.starts_with('.'));
+
+    if valid {
+        Ok(())
+    } else {
+        Err(PaystackError::InvalidEmail)
+    }
+}
+
+/// Check a Paystack object code, such as `PLN_abc123`, before it's put in a URL or request.
+///
+/// Codes start with a known prefix followed by letters and digits, so a code meant for one kind
+/// of object can't be passed where another is expected, and no code can change the request path.
+pub(crate) fn validate_code(code: &str, prefix: &'static str) -> Result<(), PaystackError> {
+    let valid = code.len() <= 64
+        && code
+            .strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+
+    if valid {
+        Ok(())
+    } else {
+        Err(PaystackError::InvalidCode { expected: prefix })
+    }
+}
+
+/// Fail unless `currency` is one Paystack accepts for `operation`.
+pub(crate) fn ensure_currency(
+    currency: Currency,
+    allowed: &[Currency],
+    operation: &'static str,
+) -> Result<(), PaystackError> {
+    if allowed.contains(&currency) {
+        Ok(())
+    } else {
+        Err(PaystackError::UnsupportedCurrency { currency, operation })
+    }
 }
 
 /// Check a reference against the characters Paystack allows: letters, digits, `-`, `.` and `=`.

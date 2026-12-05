@@ -11,9 +11,12 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::client::RawTransaction;
+use crate::client::{RawTransaction, validate_code};
+use crate::refunds::RawRefund;
 use crate::signature::{self, LEGACY_SIGNATURE_HEADER, SIGNATURE_HEADER, SignatureError};
-use crate::{Paystack, PaystackConfig, PaystackError, Transaction};
+use crate::{
+    Money, Paystack, PaystackConfig, PaystackError, Refund, SubscriptionStatus, Transaction, Transfer, TransferStatus,
+};
 
 /// A verified webhook from Paystack, dispatched once per event.
 ///
@@ -52,6 +55,50 @@ pub struct ChargeSucceeded {
     pub transaction: Transaction,
     /// Whether the transaction was confirmed with Paystack's API.
     pub verified: bool,
+}
+
+/// A subscription was created, renewed, cancelled or failed to charge.
+///
+/// Dispatched for `subscription.*`, `invoice.*` and renewal `charge.success` webhooks, with the
+/// subscription's current state fetched from Paystack's API. With the `billable` feature, the
+/// stored subscription is updated before this is dispatched.
+#[derive(Debug, Clone, Event, Queueable)]
+pub struct SubscriptionChanged {
+    /// The webhook that caused it, such as `subscription.disable`.
+    pub event: String,
+    /// The subscription's `SUB_…` code.
+    pub code: String,
+    /// Its current state.
+    pub status: SubscriptionStatus,
+    /// The amount charged each period.
+    pub amount: Money,
+    /// The plan's `PLN_…` code.
+    pub plan_code: String,
+    /// The customer's `CUS_…` code.
+    pub customer_code: String,
+    /// When the next charge is due, as Paystack's ISO 8601 text.
+    pub next_payment_date: Option<String>,
+}
+
+/// A transfer succeeded, failed or was reversed.
+///
+/// Dispatched only after the transfer is confirmed with Paystack's verify endpoint, with a
+/// matching status and amount.
+#[derive(Debug, Clone, Event, Queueable)]
+pub struct TransferSettled {
+    /// The webhook, such as `transfer.success`.
+    pub event: String,
+    /// The confirmed transfer.
+    pub transfer: Transfer,
+}
+
+/// A refund changed state.
+#[derive(Debug, Clone, Event, Queueable)]
+pub struct RefundUpdated {
+    /// The webhook, such as `refund.processed`.
+    pub event: String,
+    /// The refund, as the webhook describes it.
+    pub refund: Refund,
 }
 
 #[derive(Deserialize)]
@@ -118,7 +165,11 @@ pub async fn webhook(
     Ok(StatusCode::OK.into_response())
 }
 
-fn check_signature(config: &PaystackConfig, request: &Request, body: &[u8]) -> Result<Option<String>, SignatureError> {
+pub(crate) fn check_signature(
+    config: &PaystackConfig,
+    request: &Request,
+    body: &[u8],
+) -> Result<Option<String>, SignatureError> {
     if let Some(header) = request.header(SIGNATURE_HEADER) {
         let secret = config.webhook_secret.as_ref().ok_or(SignatureError::Missing)?;
         let now = laravel::now().timestamp().as_second();
@@ -143,7 +194,8 @@ async fn handle(
     payload: Payload,
     key_id: Option<String>,
 ) -> laravel::Result<()> {
-    let charge = (payload.event == "charge.success").then(|| payload.data.clone());
+    let event = payload.event.clone();
+    let data = payload.data.clone();
 
     WebhookReceived {
         event: payload.event,
@@ -153,13 +205,119 @@ async fn handle(
     .dispatch()
     .await?;
 
-    if let Some(data) = charge
-        && let Some(event) = charge_succeeded(config, paystack, data).await?
-    {
-        event.dispatch().await?;
+    match event.as_str() {
+        "charge.success" => {
+            if let Some(charge) = charge_succeeded(config, paystack, data.clone()).await? {
+                charge.dispatch().await?;
+            }
+            // A renewal charge also changes the subscription's next payment date.
+            if let Some(code) = subscription_code(&data) {
+                subscription_changed(paystack, &event, &code).await?;
+            }
+        }
+        "subscription.create"
+        | "subscription.disable"
+        | "subscription.not_renew"
+        | "invoice.create"
+        | "invoice.update"
+        | "invoice.payment_failed" => {
+            if let Some(code) = subscription_code(&data) {
+                subscription_changed(paystack, &event, &code).await?;
+            }
+        }
+        "transfer.success" | "transfer.failed" | "transfer.reversed" => {
+            if let Some(settled) = transfer_settled(paystack, &event, &data).await? {
+                settled.dispatch().await?;
+            }
+        }
+        "refund.pending" | "refund.processing" | "refund.processed" | "refund.failed" => {
+            match serde_json::from_value::<RawRefund>(data)
+                .map_err(|_| PaystackError::InvalidResponse)
+                .and_then(Refund::try_from)
+            {
+                Ok(refund) => RefundUpdated { event, refund }.dispatch().await?,
+                Err(error) => tracing::warn!(%error, "A refund webhook didn't have the expected fields"),
+            }
+        }
+        _ => {}
     }
 
     Ok(())
+}
+
+/// The subscription code a webhook is about, if any.
+fn subscription_code(data: &Value) -> Option<String> {
+    let code = data
+        .get("subscription_code")
+        .or_else(|| {
+            data.get("subscription")
+                .and_then(|subscription| subscription.get("subscription_code"))
+        })
+        .and_then(Value::as_str)?;
+
+    validate_code(code, "SUB_").is_ok().then(|| code.to_owned())
+}
+
+/// Fetch the subscription from Paystack, store it when billing is on, and dispatch
+/// [`SubscriptionChanged`].
+///
+/// The webhook only says that something changed. The subscription's current state always comes
+/// from the API, so events that arrive late or out of order can't roll it back.
+async fn subscription_changed(paystack: &Paystack, event: &str, code: &str) -> laravel::Result<()> {
+    let subscription = paystack.subscription(code).await?;
+
+    #[cfg(feature = "billable")]
+    crate::billable::sync_subscription(&subscription).await?;
+
+    SubscriptionChanged {
+        event: event.to_owned(),
+        code: subscription.code,
+        status: subscription.status,
+        amount: subscription.amount,
+        plan_code: subscription.plan_code,
+        customer_code: subscription.customer_code,
+        next_payment_date: subscription.next_payment_date,
+    }
+    .dispatch()
+    .await?;
+
+    Ok(())
+}
+
+/// Build [`TransferSettled`] from a transfer webhook, confirming it with the API.
+async fn transfer_settled(paystack: &Paystack, event: &str, data: &Value) -> laravel::Result<Option<TransferSettled>> {
+    let Some(reference) = data.get("reference").and_then(Value::as_str) else {
+        tracing::warn!("A transfer webhook didn't have a reference");
+        return Ok(None);
+    };
+    let claimed_amount = data.get("amount").and_then(Value::as_u64);
+
+    let transfer = match paystack.verify_transfer(reference).await {
+        Ok(transfer) => transfer,
+        Err(error @ PaystackError::Unavailable) => return Err(error.into()),
+        Err(error) => {
+            tracing::warn!(%error, "Couldn't confirm a transfer webhook");
+            return Err(error.into());
+        }
+    };
+
+    let expected = match event {
+        "transfer.success" => TransferStatus::Success,
+        "transfer.failed" => TransferStatus::Failed,
+        _ => TransferStatus::Reversed,
+    };
+    if transfer.status != expected || claimed_amount != Some(transfer.amount.subunits()) {
+        tracing::warn!(
+            reference = %transfer.reference,
+            "A transfer webhook doesn't match the transfer at Paystack, so it was ignored"
+        );
+        return Ok(None);
+    }
+
+    Ok(Some(TransferSettled {
+        event: event.to_owned(),
+        transfer,
+    }))
 }
 
 /// Build [`ChargeSucceeded`] from a `charge.success` payload, confirming it with the API.

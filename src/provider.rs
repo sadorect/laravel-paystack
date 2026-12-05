@@ -4,7 +4,7 @@ use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
-use crate::{Paystack, PaystackConfig, webhook};
+use crate::{Paystack, PaystackConfig, transfer_approval, webhook};
 
 /// Registers the Paystack config section, the [`Paystack`] client and the webhook route.
 pub struct PaystackServiceProvider;
@@ -15,11 +15,19 @@ impl ServiceProvider for PaystackServiceProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
+        #[cfg(feature = "billable")]
+        app.migrations().add(crate::billable::migrations());
+
         app.singleton(async |app| Ok(Paystack::new(app.config().section::<PaystackConfig>())));
 
-        let path = app.config().section::<PaystackConfig>().webhook_path.clone();
+        let config = app.config().section::<PaystackConfig>();
+        let path = config.webhook_path.clone();
+        let approval = config.transfer_approval.then(|| config.transfer_approval_path.clone());
         app.routing().api(move |route| {
             route.post(&path, webhook);
+            if let Some(approval) = &approval {
+                route.post(approval, transfer_approval);
+            }
         });
     }
 
@@ -61,6 +69,20 @@ impl ServiceProvider for PaystackServiceProvider {
             return Err(laravel::abort_with(
                 500,
                 "Set PAYSTACK_WEBHOOK_SECRET, or allow the legacy signature, or no webhook can be verified.",
+            ));
+        }
+
+        if config.transfer_limits().is_err() {
+            return Err(laravel::abort_with(
+                500,
+                "PAYSTACK_TRANSFER_LIMITS must be a comma-separated list such as `NGN 500000.00,GHS 20000.00`.",
+            ));
+        }
+
+        if config.transfer_approval && !config.transfer_approval_path.starts_with('/') {
+            return Err(laravel::abort_with(
+                500,
+                "PAYSTACK_TRANSFER_APPROVAL_PATH must start with `/`.",
             ));
         }
 

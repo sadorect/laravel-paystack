@@ -19,6 +19,10 @@ use crate::Secret;
 /// | `PAYSTACK_WEBHOOK_REPLAY_TTL` | 10080 minutes | How long event ids are remembered |
 /// | `PAYSTACK_WEBHOOK_ALLOWED_IPS` | none | Comma-separated source IPs to accept, if set |
 /// | `PAYSTACK_VERIFY_CHARGES` | `true` | Re-check `charge.success` events with the API |
+/// | `PAYSTACK_TRANSFERS_ENABLED` | `false` | Allow sending money out |
+/// | `PAYSTACK_TRANSFER_LIMITS` | none | Largest transfer per currency, such as `NGN 500000.00` |
+/// | `PAYSTACK_TRANSFER_APPROVAL` | `false` | Register the transfer approval route |
+/// | `PAYSTACK_TRANSFER_APPROVAL_PATH` | `/paystack/transfer-approval` | Its path, inside the `api` group |
 /// | `PAYSTACK_TIMEOUT` | 15 seconds | How long to wait for Paystack's API |
 // `Debug` is safe to derive: `Secret` fields print as `[redacted]`.
 #[derive(Debug, Clone, Section)]
@@ -67,6 +71,23 @@ pub struct PaystackConfig {
     /// dispatching [`ChargeSucceeded`](crate::ChargeSucceeded).
     #[env("PAYSTACK_VERIFY_CHARGES", default = true)]
     pub verify_charges: bool,
+
+    /// Whether this application may send money out with transfers. Off by default.
+    #[env("PAYSTACK_TRANSFERS_ENABLED", default = false)]
+    pub transfers_enabled: bool,
+
+    /// The largest single transfer per currency, such as `NGN 500000.00,GHS 20000.00`. When set,
+    /// transfers in a currency that isn't listed are refused.
+    #[env("PAYSTACK_TRANSFER_LIMITS", separator = ",")]
+    pub transfer_limits: Vec<String>,
+
+    /// Whether to register the transfer approval route.
+    #[env("PAYSTACK_TRANSFER_APPROVAL", default = false)]
+    pub transfer_approval: bool,
+
+    /// The path of the transfer approval route, inside the `api` group.
+    #[env("PAYSTACK_TRANSFER_APPROVAL_PATH", default = "/paystack/transfer-approval")]
+    pub transfer_approval_path: String,
 
     /// How long to wait for Paystack's API.
     #[env("PAYSTACK_TIMEOUT", seconds, default = 15)]

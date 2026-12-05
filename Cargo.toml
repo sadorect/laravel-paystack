@@ -1,15 +1,19 @@
 [package]
 name = "laravel-paystack"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
-description = "Paystack payments and signed webhooks for Laravel Rust."
+description = "Paystack payments, subscriptions, transfers and signed webhooks for Laravel Rust."
 license = "MIT"
 repository = "https://github.com/sadorect/laravel-paystack"
 readme = "README.md"
 keywords = ["laravel", "paystack", "payments", "webhooks", "africa"]
 categories = ["web-programming", "api-bindings"]
-include = ["src/**", "Cargo.toml", "README.md", "LICENSE", "SECURITY.md"]
+include = ["src/**", "database/**", "build.rs", "Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE", "SECURITY.md"]
+
+[features]
+## Cashier-style billing: store customers and subscriptions in your database.
+billable = ["laravel-rust/database"]
 
 [dependencies]
 laravel-rust = { version = "0.2", default-features = false }
@@ -18,14 +22,12 @@ hmac = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-subtle = "2.6"
 thiserror = "2"
 tracing = "0.1"
 zeroize = "1.8"
 
 [dev-dependencies]
-laravel-rust = { version = "0.2", default-features = false }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+laravel-rust = { version = "0.2", default-features = false, features = ["database-sqlite"] }
 
 [lints.rust]
 unsafe_code = "forbid"

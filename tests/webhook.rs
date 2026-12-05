@@ -9,7 +9,7 @@ use laravel::testing::prelude::*;
 use laravel_paystack::{ChargeSucceeded, Currency, Money, Secret, WebhookReceived, signature};
 use serde_json::json;
 
-const PING: &str = r#"{"event":"transfer.success","data":{"id":42,"reference":"trf_1"}}"#;
+const PING: &str = r#"{"event":"customeridentification.success","data":{"id":42,"customer_code":"CUS_1"}}"#;
 
 #[laravel::test(app = common::create)]
 async fn a_signed_webhook_is_accepted_and_dispatched(app: Application) {
@@ -23,7 +23,9 @@ async fn a_signed_webhook_is_accepted_and_dispatched(app: Application) {
         .assert_ok();
 
     events.assert_dispatched_where::<WebhookReceived>(|event| {
-        event.event == "transfer.success" && event.data["id"] == 42 && event.key_id.as_deref() == Some("whk_test")
+        event.event == "customeridentification.success"
+            && event.data["id"] == 42
+            && event.key_id.as_deref() == Some("whk_test")
     });
 }
 
