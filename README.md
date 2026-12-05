@@ -328,7 +328,9 @@ Replay protection uses your default cache store. Use a shared store such as Redi
 
 ## Testing
 
-Use Laravel's HTTP fake for the API, and `signature::sign` to send signed webhooks:
+[TESTING.md](TESTING.md) walks through testing against Paystack's test mode: test keys, test cards, the runnable programs in `examples/` (`cargo run --example charge`, `subscription`, `refund`, `split`, `transfer`, `sign_webhook`), and the demo app in `demo/`, which you can expose with ngrok to receive real webhooks and transfer approvals.
+
+In your own tests, use Laravel's HTTP fake for the API, and `signature::sign` to send signed webhooks:
 
 ```rust
 use laravel_paystack::{Secret, signature};

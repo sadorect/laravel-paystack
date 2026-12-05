@@ -1,0 +1,18 @@
+[package]
+name = "laravel-paystack-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "A small Laravel Rust app for trying laravel-paystack end to end."
+
+# Not part of the crate's package or workspace.
+[workspace]
+
+[dependencies]
+laravel-paystack = { path = "..", features = ["billable"] }
+laravel-rust = { version = "0.2", default-features = false, features = ["database-sqlite"] }
+serde = { version = "1", features = ["derive"] }
+subtle = "2.6"
+tokio = { version = "1", features = ["macros"] }
+tracing = "0.1"

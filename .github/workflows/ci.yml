@@ -24,6 +24,8 @@ jobs:
       - run: cargo clippy --all-targets --features billable -- -D warnings
       - run: cargo test
       - run: cargo test --features billable
+      - run: cargo fmt --check --manifest-path demo/Cargo.toml
+      - run: cargo clippy --manifest-path demo/Cargo.toml -- -D warnings
 
   audit:
     runs-on: ubuntu-latest

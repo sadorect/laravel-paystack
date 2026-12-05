@@ -28,6 +28,7 @@ zeroize = "1.8"
 
 [dev-dependencies]
 laravel-rust = { version = "0.2", default-features = false, features = ["database-sqlite"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints.rust]
 unsafe_code = "forbid"
