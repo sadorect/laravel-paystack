@@ -9,6 +9,7 @@
 - Refunds, full and partial, checked against the verified payment, with `RefundUpdated` events.
 - Per-feature currency checks for NGN, GHS, KES, ZAR and USD.
 - Checkout and card-management links are only accepted from `paystack.com`.
+- Refund webhooks are read when Paystack sends the refund's `id` or `amount` as a string, as it does for `refund.*` events. They were dropped before, and `RefundUpdated` never fired.
 - Runnable examples, a demo app and a TESTING.md guide for Paystack test mode. Examples refuse live keys unless `PAYSTACK_ALLOW_LIVE=1`.
 
 ## 0.1.0

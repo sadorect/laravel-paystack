@@ -8,7 +8,8 @@ use laravel::http::client;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel_paystack::{
-    RefundStatus, RefundUpdated, SubscriptionChanged, SubscriptionStatus, TransferSettled, TransferStatus,
+    Currency, Money, RefundStatus, RefundUpdated, SubscriptionChanged, SubscriptionStatus, TransferSettled,
+    TransferStatus,
 };
 use serde_json::json;
 
@@ -104,6 +105,25 @@ async fn a_transfer_webhook_that_disagrees_with_the_api_is_ignored(app: Applicat
     deliver(&app, &wrong_amount).await.assert_ok();
 
     events.assert_not_dispatched::<TransferSettled>();
+}
+
+#[laravel::test(app = common::create)]
+async fn refund_webhooks_accept_ids_and_amounts_sent_as_strings(app: Application) {
+    // The shape Paystack's test mode sent for refund.pending on 2026-12-08.
+    let events = event::fake();
+    let body = json!({
+        "event": "refund.pending",
+        "data": { "id": "19528079", "amount": "50000", "currency": "NGN", "status": "pending", "transaction_reference": "order-1" },
+    })
+    .to_string();
+
+    deliver(&app, &body).await.assert_ok();
+
+    events.assert_dispatched_where::<RefundUpdated>(|event| {
+        event.refund.id == 19_528_079
+            && event.refund.amount == Money::subunit(50_000, Currency::Ngn)
+            && event.refund.status == RefundStatus::Pending
+    });
 }
 
 #[laravel::test(app = common::create)]

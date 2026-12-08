@@ -37,8 +37,9 @@ pub struct Refund {
 
 #[derive(Deserialize)]
 pub(crate) struct RawRefund {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_integer")]
     pub(crate) id: Option<u64>,
+    #[serde(deserialize_with = "integer")]
     pub(crate) amount: u64,
     pub(crate) currency: String,
     pub(crate) status: RefundStatus,
@@ -46,6 +47,34 @@ pub(crate) struct RawRefund {
     pub(crate) transaction_reference: Option<String>,
     #[serde(default)]
     transaction: serde_json::Value,
+}
+
+/// A whole number that Paystack sends either as a JSON number or as a string: the refund API
+/// answers `"id": 19528079`, but refund webhooks carry `"id": "19528079"`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Integer {
+    Number(u64),
+    Text(String),
+}
+
+impl Integer {
+    fn value<E: serde::de::Error>(self) -> Result<u64, E> {
+        match self {
+            Self::Number(number) => Ok(number),
+            Self::Text(text) => text.trim().parse().map_err(E::custom),
+        }
+    }
+}
+
+fn integer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    Integer::deserialize(deserializer)?.value()
+}
+
+fn optional_integer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    Option::<Integer>::deserialize(deserializer)?
+        .map(Integer::value)
+        .transpose()
 }
 
 impl TryFrom<RawRefund> for Refund {
