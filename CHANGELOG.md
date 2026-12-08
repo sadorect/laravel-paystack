@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-08)
 
 - Plans, customers and subscriptions, with `SubscriptionChanged` events.
 - Cashier-style billing behind the `billable` feature: `Billable`, stored customers and subscriptions, checkout, cancel, resume and card management.
