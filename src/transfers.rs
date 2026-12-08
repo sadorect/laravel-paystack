@@ -269,8 +269,22 @@ fn parse_limits(limits: &[String]) -> Result<Vec<Money>, MoneyError> {
 }
 
 impl Paystack {
-    /// Fail unless transfers are on and `amount` is within the limits.
-    fn check_transfer(&self, amount: Money) -> Result<(), PaystackError> {
+    /// Check that a transfer of `amount` would be allowed, without calling Paystack.
+    ///
+    /// Fails with [`PaystackError::UnsupportedCurrency`] or [`PaystackError::InvalidAmount`] for
+    /// an amount Paystack can't transfer, with [`PaystackError::TransfersDisabled`] unless
+    /// `PAYSTACK_TRANSFERS_ENABLED=true`, and with [`PaystackError::TransferLimitExceeded`] above
+    /// `PAYSTACK_TRANSFER_LIMITS`.
+    ///
+    /// [`Paystack::transfer`] runs the same check. Call it yourself first, before
+    /// [`Paystack::resolve_account`] and [`Paystack::create_recipient`], so a payout that would be
+    /// refused never reaches Paystack. In test mode, Paystack allows only a few account lookups a
+    /// day.
+    pub fn check_transfer(&self, amount: Money) -> Result<(), PaystackError> {
+        ensure_currency(amount.currency(), TRANSFER_CURRENCIES, "a transfer")?;
+        if amount.is_zero() {
+            return Err(PaystackError::InvalidAmount(MoneyError::InvalidAmount));
+        }
         if !self.transfers_enabled {
             return Err(PaystackError::TransfersDisabled);
         }
@@ -339,18 +353,15 @@ impl Paystack {
 
     /// Send money to a recipient.
     ///
-    /// Fails with [`PaystackError::TransfersDisabled`] unless `PAYSTACK_TRANSFERS_ENABLED=true`,
-    /// and with [`PaystackError::TransferLimitExceeded`] above `PAYSTACK_TRANSFER_LIMITS`.
+    /// Fails as [`Paystack::check_transfer`] does before anything is sent: unless
+    /// `PAYSTACK_TRANSFERS_ENABLED=true`, above `PAYSTACK_TRANSFER_LIMITS`, or for an amount
+    /// Paystack can't transfer.
     ///
     /// When OTPs are on for your business, the transfer comes back as
     /// [`TransferStatus::Otp`]: confirm it with [`Paystack::finalize_transfer`].
     pub async fn transfer(&self, transfer: InitiateTransfer) -> Result<Transfer, PaystackError> {
         validate_code(&transfer.recipient, "RCP_")?;
         validate_transfer_reference(&transfer.reference)?;
-        ensure_currency(transfer.amount.currency(), TRANSFER_CURRENCIES, "a transfer")?;
-        if transfer.amount.is_zero() {
-            return Err(PaystackError::InvalidAmount(MoneyError::InvalidAmount));
-        }
         self.check_transfer(transfer.amount)?;
 
         // Record the transfer first: Paystack calls the approval route while this request is

@@ -334,6 +334,8 @@ pub async fn transfer(paystack: Inject<Paystack>, request: Request) -> laravel::
 
     let result: Result<String, laravel_paystack::PaystackError> = async {
         let amount = Money::parse_major(&form.amount, Currency::Ngn)?;
+        // Refuse a disabled or over-limit transfer before it uses Paystack's account lookups.
+        paystack.check_transfer(amount)?;
         let account = paystack.resolve_account(&form.account_number, &form.bank_code).await?;
         let recipient = paystack
             .create_recipient(CreateRecipient::new(

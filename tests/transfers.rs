@@ -33,6 +33,37 @@ async fn transfers_are_off_by_default(app: Application) {
 }
 
 #[laravel::test(app = transfers_app)]
+async fn check_transfer_refuses_without_calling_paystack(app: Application) {
+    let http = client::fake();
+    let paystack = app.resolve::<Paystack>().await;
+
+    assert!(paystack.check_transfer(naira(100_000)).is_ok());
+    assert!(matches!(
+        paystack.check_transfer(naira(100_001)),
+        Err(PaystackError::TransferLimitExceeded { .. })
+    ));
+    assert!(matches!(
+        paystack.check_transfer(Money::major(10, Currency::Usd).unwrap()),
+        Err(PaystackError::UnsupportedCurrency { .. })
+    ));
+    assert!(matches!(
+        paystack.check_transfer(naira(0)),
+        Err(PaystackError::InvalidAmount(_))
+    ));
+    http.assert_nothing_sent();
+}
+
+#[laravel::test(app = common::create)]
+async fn check_transfer_refuses_when_transfers_are_off(app: Application) {
+    let paystack = app.resolve::<Paystack>().await;
+
+    assert!(matches!(
+        paystack.check_transfer(naira(100)),
+        Err(PaystackError::TransfersDisabled)
+    ));
+}
+
+#[laravel::test(app = transfers_app)]
 async fn a_transfer_is_sent_from_the_balance(app: Application) {
     let http = client::fake().with(
         "api.paystack.co/transfer",

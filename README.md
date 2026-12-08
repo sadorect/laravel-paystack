@@ -159,12 +159,17 @@ PAYSTACK_TRANSFERS_ENABLED=true
 PAYSTACK_TRANSFER_LIMITS="NGN 500000.00,GHS 20000.00"
 ```
 
-With limits set, a transfer above its currency's limit, or in a currency that isn't listed, is refused before it reaches Paystack.
+With limits set, a transfer above its currency's limit, or in a currency that isn't listed, is refused before it reaches Paystack. `transfer` checks this itself, and `check_transfer` runs the same check on its own, so you can refuse a payout before looking up the account or creating the recipient.
 
 ```rust
 use laravel_paystack::{CreateRecipient, InitiateTransfer, RecipientType};
 
-// Check the account name with the bank first.
+let amount = Money::major(25_000, Currency::Ngn)?;
+
+// Refuse a disabled or over-limit payout before calling Paystack at all.
+paystack.check_transfer(amount)?;
+
+// Check the account name with the bank.
 let account = paystack.resolve_account("0001234567", "058").await?;
 
 let recipient = paystack
@@ -172,7 +177,7 @@ let recipient = paystack
     .await?;
 
 let transfer = paystack
-    .transfer(InitiateTransfer::new(&recipient.code, Money::major(25_000, Currency::Ngn)?, "payout-1042"))
+    .transfer(InitiateTransfer::new(&recipient.code, amount, "payout-1042"))
     .await?;
 ```
 

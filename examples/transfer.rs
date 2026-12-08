@@ -27,6 +27,7 @@ async fn main() -> std::process::ExitCode {
         app.scope(async || {
             let paystack = laravel::resolve::<Paystack>().await?;
             let amount = Money::parse_major(&amount, Currency::Ngn)?;
+            paystack.check_transfer(amount)?;
 
             let account = paystack.resolve_account(&account_number, &bank_code).await?;
             println!("Account: {} ({})", account.account_name, account.account_number);
