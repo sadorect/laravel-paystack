@@ -56,6 +56,10 @@ Use any future expiry date.
 
 Transfer recipient in test mode: Zenith Bank, bank code `057`, account `1000000001`.
 
+> **Test mode allows only 3 account lookups a day against real bank codes such as `057`.** After that, Paystack answers `429: Test mode daily limit of 3 live bank resolves exceeded` until the next day. The test bank `001` resolves any account number without a limit, but Paystack won't create a transfer recipient or a subaccount for it, so it can't stand in for `057`.
+>
+> A transfer from the demo or the `transfer` example looks the account up and then creates a recipient, and the `split` example creates a subaccount. Paystack checks the account with the bank for each of these, so plan on **one transfer and one split a day**. The checks that are refused before reaching Paystack (disabled, over the limit, wrong admin token) make no lookups, so run them as often as you like.
+
 These come from Paystack's [test payments guide](https://paystack.com/docs/payments/test-payments/), which also lists bank, USSD, mobile money (Ghana, Kenya) and EFT (South Africa) test details.
 
 ## 4. Try the examples
@@ -73,10 +77,13 @@ cargo run --example subscription -- you@example.com
 cargo run --example refund -- example-abc123
 cargo run --example refund -- example-abc123 500.00
 
-# Create a subaccount and pay it, keeping a ₦100 fee
+# Create a subaccount and pay it, keeping a ₦100 fee.
+# Uses one of the day's few account lookups (see section 3)
 cargo run --example split -- you@example.com
 
-# Send ₦100 to the test account (transfers are off unless you turn them on)
+# Send ₦100 to the test account (transfers are off unless you turn them on).
+# Uses the day's account lookups (see section 3): skip it on a day you'll test
+# transfers from the demo
 PAYSTACK_TRANSFERS_ENABLED=true PAYSTACK_TRANSFER_LIMITS="NGN 1000.00" \
     cargo run --example transfer -- 057 1000000001 100.00
 ```
@@ -176,11 +183,12 @@ Tick each one off. "Webhooks received" means the demo page's table; refresh it a
 
 **Transfers (test mode)**
 
+Run these in order. The first three are refused before reaching Paystack and make no account lookups. The ₦100 transfer uses the day's lookups (see section 3), so it checks the transfer and the approval route together.
+
 - [ ] With `PAYSTACK_TRANSFERS_ENABLED=false`, the Transfer button is refused.
-- [ ] Set `PAYSTACK_TRANSFERS_ENABLED=true` and restart. Send ₦100 to `057` / `1000000001` with your admin token. The page shows the transfer. Webhooks show `transfer.success` and `TransferSettled`. Test transfers may stay pending or need an OTP depending on your test settings.
-- [ ] Try ₦2,000, above the ₦1,000 limit. It's refused before reaching Paystack.
+- [ ] Set `PAYSTACK_TRANSFERS_ENABLED=true` and restart. Try ₦2,000, above the ₦1,000 limit. It's refused at once, before reaching Paystack.
 - [ ] Try a wrong admin token. You get `403`.
-- [ ] Set the transfer approval URL in the dashboard and send another ₦100 transfer. It goes through. The demo's terminal shows the approval request with no warning.
+- [ ] Set the transfer approval URL in the dashboard, then send ₦100 to `057` / `1000000001` with your admin token. The page shows the transfer. The demo's terminal shows the approval request with no warning. Webhooks show `transfer.success` and `TransferSettled`. Test transfers may stay pending or need an OTP depending on your test settings.
 - [ ] With the approval URL still set, start a transfer from the Paystack dashboard instead of the demo. The demo answers `400` and Paystack rejects it: only transfers the app started are approved.
 
 ## 9. One small live transfer
@@ -236,4 +244,5 @@ If the approval request is rejected, note the warning in the terminal and the tr
 | Webhooks answer `403` | `PAYSTACK_WEBHOOK_ALLOWED_IPS` is set but the request didn't come through ngrok or another trusted proxy. |
 | Subscription stays `incomplete` | `subscription.create` hasn't arrived. Check the webhook URL and the dashboard's webhook logs. |
 | Transfers are blocked | The approval URL is set but the demo or ngrok isn't running, or the address changed. |
+| `429: Test mode daily limit of 3 live bank resolves exceeded` | The day's test-mode account lookups are used up (see section 3). Try again tomorrow: bank `001` won't work instead. |
 | Customers return to `localhost` after paying | `APP_URL` still points at localhost. Set it to the ngrok address and restart. |
