@@ -100,6 +100,8 @@ Turn on the `billable` feature to store customers and subscriptions in your data
 laravel-paystack = { version = "0.2", features = ["billable"] }
 ```
 
+`billable` uses your application's database, so your own `laravel-rust` dependency needs a driver feature such as `database-postgres`, `database-mysql` or `database-sqlite`. Without one, `laravel-rust-database` doesn't compile.
+
 The provider registers two migrations (`paystack_customers` and `paystack_subscriptions`), so run `migrate`. Then implement `Billable` for your user model:
 
 ```rust
